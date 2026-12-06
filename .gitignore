@@ -18,8 +18,10 @@ desktop.ini
 build/
 install/
 log/
+gtsam_local/
 
-# C/C++ & STM32 build artifacts
+# PlatformIO & STM32 build artifacts
+.pio/
 *.o
 *.d
 *.elf
@@ -27,6 +29,12 @@ log/
 *.hex
 Debug/
 Release/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
 
 # Python
 __pycache__/
