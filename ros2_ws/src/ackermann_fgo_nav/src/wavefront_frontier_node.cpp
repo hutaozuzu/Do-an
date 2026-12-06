@@ -389,7 +389,14 @@ private:
     auto send_opts = rclcpp_action::Client<NavigateToPose>::SendGoalOptions();
     send_opts.goal_response_callback =
         [this, gid](const GoalHandleNav::SharedPtr& handle) {
-          if (gid != active_goal_id_) return;
+          if (gid != active_goal_id_) {
+            // The goal may have been accepted after its progress timeout. Do not
+            // leave that late-arriving goal running in Nav2.
+            if (handle) {
+              nav_client_->async_cancel_goal(handle);
+            }
+            return;
+          }
           if (!handle) {
             has_active_goal_ = false;
           } else {
@@ -439,13 +446,8 @@ private:
 
     publishFrontierMarkers(clusters, best, this->now());
 
-    if (best == nullptr) {
-      if (!clusters.empty() && !blacklist_.empty()) {
-        blacklist_.clear();
-      }
-      return;
-    }
-
+    // Process the active goal before checking whether a new frontier exists.
+    // Otherwise an empty/all-blacklisted frontier set can bypass this timeout.
     if (has_active_goal_) {
       const double moved = std::hypot(rx - last_progress_x_, ry - last_progress_y_);
       const rclcpp::Time now = this->now();
@@ -457,12 +459,19 @@ private:
         RCLCPP_WARN(this->get_logger(), "Frontier progress timeout; blacklisting (%.2f, %.2f).",
                     active_goal_x_, active_goal_y_);
         blacklist_.emplace_back(active_goal_x_, active_goal_y_);
-        ++active_goal_id_;  // Invalidate any delayed cancel callback from this timed-out goal
+        ++active_goal_id_;  // Invalidate callbacks belonging to the timed-out goal.
         if (active_goal_handle_) {
           nav_client_->async_cancel_goal(active_goal_handle_);
         }
         has_active_goal_ = false;
         active_goal_handle_.reset();
+      }
+      return;
+    }
+
+    if (best == nullptr) {
+      if (!clusters.empty() && !blacklist_.empty()) {
+        blacklist_.clear();
       }
       return;
     }
