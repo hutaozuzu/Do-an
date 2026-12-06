@@ -91,6 +91,7 @@ public:
     scan_topic_ = this->declare_parameter<std::string>("scan_topic", "/scan_deskewed");
     odom_topic_ = this->declare_parameter<std::string>("odom_topic", "/odom");
     imu_topic_ = this->declare_parameter<std::string>("imu_topic", "/imu/data");
+    imu_timeout_sec_ = std::max(0.01, this->declare_parameter<double>("imu_timeout_sec", 0.25));
 
     keyframe_dist_thresh_ = this->declare_parameter<double>("keyframe_dist_thresh", 0.20);
     keyframe_angle_thresh_ = this->declare_parameter<double>("keyframe_angle_thresh", 0.22);
@@ -492,7 +493,16 @@ private:
     {
       std::lock_guard<std::mutex> lock(data_mutex_);
       have_odom = interpolateOdomPose(odom_buffer_, scan_t, odom_pose, odom_vx, odom_omega, odom_ax);
-      have_imu = interpolateOdomPose(imu_buffer_, scan_t, imu_pose, imu_vx, imu_omega, imu_ax);
+
+      // Never extrapolate IMU data from a sample older than the scan timestamp.
+      // If the newest IMU sample is stale, continue with odometry-only estimation.
+      if (!imu_buffer_.empty() && scan_t >= imu_buffer_.front().stamp_sec) {
+        const double imu_age = scan_t - imu_buffer_.back().stamp_sec;
+        if (imu_age >= 0.0 && imu_age <= imu_timeout_sec_) {
+          have_imu = interpolateOdomPose(
+              imu_buffer_, scan_t, imu_pose, imu_vx, imu_omega, imu_ax);
+        }
+      }
     }
     if (!have_odom) return;
 
@@ -720,6 +730,7 @@ private:
   std::string scan_topic_;
   std::string odom_topic_;
   std::string imu_topic_;
+  double imu_timeout_sec_{0.25};
 
   double keyframe_dist_thresh_{0.20};
   double keyframe_angle_thresh_{0.22};
