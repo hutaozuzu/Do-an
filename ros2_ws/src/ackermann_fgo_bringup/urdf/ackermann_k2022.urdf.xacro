@@ -1,0 +1,159 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="ackermann_k2022">
+
+  <!-- K2022 Ackermann Robot Physical Dimensions (base_footprint & base_link at rear axle center) -->
+  <xacro:property name="wheel_base" value="0.65"/>
+  <xacro:property name="rear_track" value="0.46"/>
+  <xacro:property name="front_track" value="0.46"/>
+  <xacro:property name="wheel_radius" value="0.08"/>
+  <xacro:property name="wheel_width" value="0.05"/>
+  <xacro:property name="chassis_length" value="0.82"/>
+  <xacro:property name="chassis_width" value="0.44"/>
+  <xacro:property name="chassis_height" value="0.16"/>
+
+  <material name="dark_grey"><color rgba="0.22 0.24 0.27 1.0"/></material>
+  <material name="blue_accent"><color rgba="0.10 0.45 0.85 1.0"/></material>
+  <material name="laptop_silver"><color rgba="0.72 0.75 0.79 1.0"/></material>
+  <material name="lidar_orange"><color rgba="0.90 0.40 0.10 1.0"/></material>
+  <material name="tire_black"><color rgba="0.10 0.10 0.12 1.0"/></material>
+
+  <link name="base_footprint"/>
+
+  <!-- base_link located at rear axle center (standard Ackermann ICR origin) -->
+  <link name="base_link">
+    <visual>
+      <origin xyz="${wheel_base * 0.5} 0.0 ${wheel_radius + 0.04}" rpy="0 0 0"/>
+      <geometry>
+        <box size="${chassis_length} ${chassis_width} ${chassis_height}"/>
+      </geometry>
+      <material name="dark_grey"/>
+    </visual>
+  </link>
+
+  <joint name="base_footprint_to_base_link" type="fixed">
+    <parent link="base_footprint"/>
+    <child link="base_link"/>
+    <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Laptop RTX 3050 mounting tray directly on the chassis -->
+  <link name="laptop_tray_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.015" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.36 0.26 0.03"/>
+      </geometry>
+      <material name="laptop_silver"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_laptop_tray" type="fixed">
+    <parent link="base_link"/>
+    <child link="laptop_tray_link"/>
+    <origin xyz="0.26 0.0 0.26" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Elevated sensor tower clearing laptop lid for unobstructed 360 deg LD06/LD19 scan -->
+  <link name="sensor_tower_link">
+    <visual>
+      <origin xyz="0.0 0.0 -0.10" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.025" length="0.20"/>
+      </geometry>
+      <material name="blue_accent"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_sensor_tower" type="fixed">
+    <parent link="base_link"/>
+    <child link="sensor_tower_link"/>
+    <origin xyz="0.52 0.0 0.42" rpy="0 0 0"/>
+  </joint>
+
+  <!-- LDROBOT LD06 / LD19 / STL-27L LiDAR -->
+  <link name="laser_frame">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.027" length="0.035"/>
+      </geometry>
+      <material name="lidar_orange"/>
+    </visual>
+  </link>
+
+  <joint name="sensor_tower_to_laser" type="fixed">
+    <parent link="sensor_tower_link"/>
+    <child link="laser_frame"/>
+    <origin xyz="0.0 0.0 0.03" rpy="0 0 0"/>
+  </joint>
+
+  <!-- IMU Link (on vibration-damped mount away from HI216 motor power wires) -->
+  <link name="imu_link">
+    <visual>
+      <origin xyz="0.0 0.0 0.0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.03 0.03 0.015"/>
+      </geometry>
+      <material name="blue_accent"/>
+    </visual>
+  </link>
+
+  <joint name="base_to_imu" type="fixed">
+    <parent link="base_link"/>
+    <child link="imu_link"/>
+    <origin xyz="0.30 0.0 0.22" rpy="0 0 0"/>
+  </joint>
+
+  <!-- Rear Left & Rear Right Drive Wheels -->
+  <xacro:macro name="rear_wheel" params="prefix y_offset">
+    <link name="${prefix}_wheel">
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+        <material name="tire_black"/>
+      </visual>
+    </link>
+    <joint name="${prefix}_wheel_joint" type="continuous">
+      <parent link="base_link"/>
+      <child link="${prefix}_wheel"/>
+      <origin xyz="0.0 ${y_offset} ${wheel_radius}" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:rear_wheel prefix="rear_left" y_offset="${rear_track * 0.5}"/>
+  <xacro:rear_wheel prefix="rear_right" y_offset="${-rear_track * 0.5}"/>
+
+  <!-- Front Left & Front Right Ackermann Steering Knuckles + Wheels -->
+  <xacro:macro name="front_steered_wheel" params="prefix y_offset">
+    <link name="${prefix}_steering_link"/>
+    <joint name="${prefix}_steering_joint" type="revolute">
+      <parent link="base_link"/>
+      <child link="${prefix}_steering_link"/>
+      <origin xyz="${wheel_base} ${y_offset} ${wheel_radius}" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/>
+      <limit lower="-0.4363" upper="0.4363" effort="20.0" velocity="2.0"/>
+    </joint>
+
+    <link name="${prefix}_wheel">
+      <visual>
+        <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
+        <geometry>
+          <cylinder radius="${wheel_radius}" length="${wheel_width}"/>
+        </geometry>
+        <material name="tire_black"/>
+      </visual>
+    </link>
+    <joint name="${prefix}_wheel_joint" type="fixed">
+      <parent link="${prefix}_steering_link"/>
+      <child link="${prefix}_wheel"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:front_steered_wheel prefix="front_left" y_offset="${front_track * 0.5}"/>
+  <xacro:front_steered_wheel prefix="front_right" y_offset="${-front_track * 0.5}"/>
+
+</robot>

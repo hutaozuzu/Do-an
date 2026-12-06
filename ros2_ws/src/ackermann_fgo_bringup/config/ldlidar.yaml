@@ -1,0 +1,16 @@
+ldlidar_driver_node:
+  ros__parameters:
+    port_name: "/dev/ttyUSB0"
+    baudrate: 230400
+    frame_id: "laser_frame"
+    scan_topic: "/scan"
+    num_bins: 504
+    range_min: 0.15
+    range_max: 12.0
+    min_intensity: 12
+    counterclockwise: true
+    yaw_offset_deg: 0.0
+    enable_speckle_filter: true
+    speckle_radius_m: 0.16
+    enable_shadow_filter: true
+    shadow_jump_m: 0.45

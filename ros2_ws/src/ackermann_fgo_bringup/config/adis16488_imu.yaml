@@ -1,0 +1,8 @@
+adis16488_imu_node:
+  ros__parameters:
+    # Note: both LD06 LiDAR and CP2102 6-in-1 share CP2102 serial "0001"; use /dev/serial/by-path/... or pass imu_port:=...
+    port_name: "/dev/ttyUSB2"
+    baudrate: 460800
+    frame_id: "imu_link"
+    imu_topic: "/imu/data"
+    ned_to_enu: true
