@@ -7,6 +7,7 @@ fgo_slam_node:
     scan_topic: "/scan_deskewed"
     odom_topic: "/odom"
     imu_topic: "/imu/data"
+    imu_timeout_sec: 0.25  # Reject stale IMU samples relative to each LiDAR scan
 
     keyframe_dist_thresh: 0.20
     keyframe_angle_thresh: 0.22
