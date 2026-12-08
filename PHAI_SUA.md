@@ -83,4 +83,9 @@ Báo cáo rà soát mã nguồn nhánh `linux` (STM32F407 Firmware + ROS 2 Jazzy
 ---
 
 ## Trạng thái kiểm tra
-- **Chưa kiểm tra:** Chưa chạy biên dịch và test thực thi (`colcon build`, `ctest`, `pio run`) vì môi trường rà soát hiện tại chạy trên Windows không có ROS 2 Jazzy / GTSAM / PlatformIO.
+- **Đã hoàn tất & kiểm chứng trên Linux (ROS 2 Jazzy + GTSAM 4.2 + PlatformIO):**
+  - Đã xử lý toàn bộ 6/6 mục (bao gồm sửa lỗi hồi quy nội suy IMU khi `scan_t < imu_buffer_.back().stamp_sec` ở mục 1).
+  - `colcon build` cả 3 gói (`ackermann_fgo_bringup`, `ackermann_fgo_slam`, `ackermann_fgo_nav`): `exit 0`.
+  - `ctest` / `test_ackermann_fgo`: **14/14 GTest PASSED**.
+  - `pio run` (`firmware/stm32f407_ackermann` — `disco_f407vg_usb_cdc`): **SUCCESS** (`RAM 4.5%`, `Flash 4.0%`).
+  - Đã kiểm tra trực tiếp cảm biến IMU ADIS16488 trên phần cứng thật (`460800` baud, `/imu/data` ~`513 Hz`, `‖a‖ ≈ 9.81 m/s²`).
