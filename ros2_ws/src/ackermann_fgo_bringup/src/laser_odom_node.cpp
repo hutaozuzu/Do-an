@@ -20,41 +20,14 @@
 #include <tf2_ros/transform_broadcaster.h>
 #include <tf2_ros/transform_listener.h>
 
+#include "ackermann_fgo_bringup/pose2d.hpp"
+
 namespace {
 
-inline double normalizeAngle(double a) {
-  while (a > M_PI) a -= 2.0 * M_PI;
-  while (a < -M_PI) a += 2.0 * M_PI;
-  return a;
-}
-
-struct Pose2D {
-  double x{0.0};
-  double y{0.0};
-  double theta{0.0};
-};
-
-inline Pose2D composePose(const Pose2D& a, const Pose2D& b) {
-  const double c = std::cos(a.theta);
-  const double s = std::sin(a.theta);
-  return Pose2D{
-      a.x + c * b.x - s * b.y,
-      a.y + s * b.x + c * b.y,
-      normalizeAngle(a.theta + b.theta),
-  };
-}
-
-inline Pose2D betweenPose(const Pose2D& a, const Pose2D& b) {
-  const double dx = b.x - a.x;
-  const double dy = b.y - a.y;
-  const double c = std::cos(a.theta);
-  const double s = std::sin(a.theta);
-  return Pose2D{
-      c * dx + s * dy,
-      -s * dx + c * dy,
-      normalizeAngle(b.theta - a.theta),
-  };
-}
+using ackermann_common::Pose2D;
+using ackermann_common::betweenPose;
+using ackermann_common::composePose;
+using ackermann_common::normalizeAngle;
 
 struct SubmapKeyframe {
   Pose2D pose;

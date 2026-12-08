@@ -8,13 +8,11 @@
 
 #include <Eigen/Dense>
 
+#include "ackermann_fgo_bringup/pose2d.hpp"
+
 namespace ackermann_deskew {
 
-inline double normalizeAngle(double a) {
-  while (a > M_PI) a -= 2.0 * M_PI;
-  while (a < -M_PI) a += 2.0 * M_PI;
-  return a;
-}
+using ackermann_common::normalizeAngle;
 
 struct TimedPose2D {
   double stamp_sec{0.0};

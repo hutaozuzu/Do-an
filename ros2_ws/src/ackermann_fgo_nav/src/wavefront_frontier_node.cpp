@@ -20,16 +20,13 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
 
+#include "ackermann_fgo_bringup/pose2d.hpp"
+
 namespace {
 
 using NavigateToPose = nav2_msgs::action::NavigateToPose;
 using GoalHandleNav = rclcpp_action::ClientGoalHandle<NavigateToPose>;
-
-inline double normalizeAngle(double a) {
-  while (a > M_PI) a -= 2.0 * M_PI;
-  while (a < -M_PI) a += 2.0 * M_PI;
-  return a;
-}
+using ackermann_common::normalizeAngle;
 
 struct FrontierCluster {
   std::vector<std::pair<int, int>> cells;

@@ -19,6 +19,7 @@ find_package(nav2_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(ackermann_fgo_bringup REQUIRED)
 
 add_executable(wavefront_frontier_node src/wavefront_frontier_node.cpp)
 ament_target_dependencies(wavefront_frontier_node
@@ -31,6 +32,7 @@ ament_target_dependencies(wavefront_frontier_node
   tf2
   tf2_ros
   tf2_geometry_msgs
+  ackermann_fgo_bringup
 )
 
 install(TARGETS

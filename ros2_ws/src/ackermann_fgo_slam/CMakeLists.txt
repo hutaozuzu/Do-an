@@ -75,6 +75,7 @@ ament_target_dependencies(fgo_slam_node
   tf2
   tf2_ros
   tf2_geometry_msgs
+  ackermann_fgo_bringup
 )
 target_link_libraries(fgo_slam_node
   ${GTSAM_LIBRARIES}
@@ -128,4 +129,5 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_include_directories(include)
+ament_export_dependencies(ackermann_fgo_bringup)
 ament_package()
