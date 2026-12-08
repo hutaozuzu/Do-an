@@ -33,11 +33,7 @@
 
 namespace {
 
-inline double normalizeAngle(double a) {
-  while (a > M_PI) a -= 2.0 * M_PI;
-  while (a < -M_PI) a += 2.0 * M_PI;
-  return a;
-}
+using ackermann_common::normalizeAngle;
 
 speed_t toTermiosBaud(int baud) {
   switch (baud) {
@@ -116,13 +112,8 @@ public:
     }
     std::lock_guard<std::mutex> lock(fd_mutex_);
     if (serial_fd_ >= 0) {
-      ackermann_proto::CommandPacket stop_pkt{};
-      stop_pkt.header[0] = ackermann_proto::SYNC_BYTE_1;
-      stop_pkt.header[1] = ackermann_proto::TYPE_COMMAND;
-      stop_pkt.seq = tx_seq_++;
-      stop_pkt.flags = ackermann_proto::CMD_FLAG_ESTOP;
-      stop_pkt.crc8 = ackermann_proto::computeCrc8(
-          reinterpret_cast<const uint8_t*>(&stop_pkt), sizeof(stop_pkt) - 1);
+      const auto stop_pkt = ackermann_proto::packCommandPacket(
+          tx_seq_++, 0.0f, 0.0f, ackermann_proto::CMD_FLAG_ESTOP);
       const ssize_t written = ::write(serial_fd_, &stop_pkt, sizeof(stop_pkt));
       (void)written;
       ::close(serial_fd_);
@@ -196,21 +187,14 @@ private:
       }
     }
 
-    ackermann_proto::CommandPacket pkt{};
-    pkt.header[0] = ackermann_proto::SYNC_BYTE_1;
-    pkt.header[1] = ackermann_proto::TYPE_COMMAND;
-    pkt.seq = tx_seq_++;
-    pkt.v_ref_mps = v_out;
-    pkt.omega_ref_rps = w_out;
-    pkt.flags = 0;
+    uint8_t flags = 0;
     if (enable_motors_ && !estop) {
-      pkt.flags |= ackermann_proto::CMD_FLAG_ENABLE;
+      flags |= ackermann_proto::CMD_FLAG_ENABLE;
     }
     if (estop) {
-      pkt.flags |= ackermann_proto::CMD_FLAG_ESTOP;
+      flags |= ackermann_proto::CMD_FLAG_ESTOP;
     }
-    pkt.crc8 = ackermann_proto::computeCrc8(
-        reinterpret_cast<const uint8_t*>(&pkt), sizeof(pkt) - 1);
+    const auto pkt = ackermann_proto::packCommandPacket(tx_seq_++, v_out, w_out, flags);
 
     std::lock_guard<std::mutex> lock(fd_mutex_);
     if (serial_fd_ >= 0) {
@@ -223,38 +207,22 @@ private:
     // Timestamp immediately on Laptop CLOCK_MONOTONIC for tight sensor synchronization
     const rclcpp::Time stamp = this->now();
 
-    const bool zupt = (pkt.flags & ackermann_proto::TEL_FLAG_ZUPT) != 0;
-    const bool imu_valid = (pkt.flags & ackermann_proto::TEL_FLAG_IMU_VALID) != 0;
+    const double dt =
+        (last_packet_time_.nanoseconds() > 0) ? (stamp - last_packet_time_).seconds() : 0.0;
+    const auto step = ackermann_proto::fuseTelemetryAndIntegrateOdom(
+        pkt, wheel_base_, sigma_omega_blend_, dt, odom_x_, odom_y_, odom_yaw_);
+    const bool imu_valid = step.imu_valid;
+    const double vx = step.vx;
+    const double steer = step.steer;
+    const double omega_imu = step.omega_imu;
+    const double omega_fused = step.omega_fused;
+    const double slip_residual_omega = step.slip_residual_omega;
+    const double w_odom = step.w_odom;
 
-    const double vx = zupt ? 0.0 : 0.5 * (static_cast<double>(pkt.v_left_mps) +
-                                          static_cast<double>(pkt.v_right_mps));
-    const double steer = static_cast<double>(pkt.steer_rad);
-    const double omega_steer = zupt ? 0.0 : (vx / wheel_base_) * std::tan(steer);
-    const double omega_imu = static_cast<double>(pkt.gyro_z_rps);
-
-    // Dynamic Yaw Blending: drop encoder steering trust automatically when slip residual spikes
-    double omega_fused = omega_steer;
-    double slip_residual_omega = 0.0;
-    double w_odom = 1.0;
-    if (imu_valid) {
-      slip_residual_omega = std::abs(omega_steer - omega_imu);
-      const double denom = 2.0 * sigma_omega_blend_ * sigma_omega_blend_;
-      w_odom = 0.35 * std::exp(-(slip_residual_omega * slip_residual_omega) / denom);
-      omega_fused = zupt ? 0.0 : (w_odom * omega_steer + (1.0 - w_odom) * omega_imu);
-    }
-
-    if (last_packet_time_.nanoseconds() > 0) {
-      const double dt = (stamp - last_packet_time_).seconds();
-      if (dt > 0.0 && dt < 0.25) {
-        const double mid_yaw = odom_yaw_ + 0.5 * omega_fused * dt;
-        odom_x_ += vx * std::cos(mid_yaw) * dt;
-        odom_y_ += vx * std::sin(mid_yaw) * dt;
-        odom_yaw_ = normalizeAngle(odom_yaw_ + omega_fused * dt);
-
-        // Integrate rear wheel rotation angles for URDF joint_states
-        wheel_angle_l_ = normalizeAngle(wheel_angle_l_ + (pkt.v_left_mps / wheel_radius_) * dt);
-        wheel_angle_r_ = normalizeAngle(wheel_angle_r_ + (pkt.v_right_mps / wheel_radius_) * dt);
-      }
+    if (dt > 0.0 && dt < 0.25) {
+      // Integrate rear wheel rotation angles for URDF joint_states
+      wheel_angle_l_ = normalizeAngle(wheel_angle_l_ + (pkt.v_left_mps / wheel_radius_) * dt);
+      wheel_angle_r_ = normalizeAngle(wheel_angle_r_ + (pkt.v_right_mps / wheel_radius_) * dt);
     }
     last_packet_time_ = stamp;
 
@@ -401,18 +369,11 @@ private:
       constexpr size_t kTelSize = sizeof(ackermann_proto::TelemetryPacket);
       size_t idx = 0;
       while (idx + kTelSize <= rx_buf.size()) {
-        if (rx_buf[idx] != ackermann_proto::SYNC_BYTE_1 ||
-            rx_buf[idx + 1] != ackermann_proto::TYPE_TELEMETRY) {
-          ++idx;
-          continue;
-        }
-        const uint8_t* ptr = rx_buf.data() + idx;
-        if (ackermann_proto::computeCrc8(ptr, kTelSize - 1) != ptr[kTelSize - 1]) {
-          ++idx;
-          continue;
-        }
         ackermann_proto::TelemetryPacket pkt;
-        std::memcpy(&pkt, ptr, kTelSize);
+        if (!ackermann_proto::decodeTelemetryPacket(rx_buf.data() + idx, kTelSize, pkt)) {
+          ++idx;
+          continue;
+        }
         handleTelemetry(pkt);
         idx += kTelSize;
       }
