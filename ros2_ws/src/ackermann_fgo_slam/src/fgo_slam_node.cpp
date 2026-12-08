@@ -55,6 +55,8 @@ using ackermann_fgo::interpolateOdomPose;
 using ackermann_fgo::matchScanToGridCSM;
 using ackermann_fgo::normalizeAngle;
 using ackermann_fgo::shouldAcceptLoopClosureCandidate;
+using ackermann_fgo::shouldPublishOccupancyGrid;
+using ackermann_fgo::shouldRebuildFullGrid;
 using ackermann_fgo::stampScanPointsToGrid;
 
 namespace {
@@ -96,7 +98,8 @@ public:
     keyframe_dist_thresh_ = this->declare_parameter<double>("keyframe_dist_thresh", 0.20);
     keyframe_angle_thresh_ = this->declare_parameter<double>("keyframe_angle_thresh", 0.22);
     loop_search_radius_ = this->declare_parameter<double>("loop_search_radius", 1.8);
-    loop_min_keyframe_gap_ = this->declare_parameter<int>("loop_min_keyframe_gap", 35);
+    loop_min_keyframe_gap_ =
+        std::max(1, static_cast<int>(this->declare_parameter<int>("loop_min_keyframe_gap", 35)));
     loop_min_travel_dist_ = this->declare_parameter<double>("loop_min_travel_dist", 6.0);
     loop_min_hit_ratio_ = this->declare_parameter<double>("loop_min_hit_ratio", 0.72);
     max_raycast_omega_ = this->declare_parameter<double>("max_raycast_omega", 0.85);
@@ -318,9 +321,12 @@ private:
     }
   }
 
-  void publishMapAndVisuals(const rclcpp::Time& stamp) {
-    // Publish compact cropped OccupancyGrid covering explored area + padding (keeps Nav2 & RViz fast even for 80x80m capacity)
-    if (max_gx_ >= min_gx_ && max_gy_ >= min_gy_) {
+  void publishMapAndVisuals(const rclcpp::Time& stamp, bool force_map_publish = false) {
+    // Publish compact cropped OccupancyGrid at <= 2 Hz (or immediately on KF0 / full grid rebuild)
+    const double map_elapsed =
+        has_published_map_ ? (stamp - last_map_pub_stamp_).seconds() : 0.0;
+    if (max_gx_ >= min_gx_ && max_gy_ >= min_gy_ &&
+        shouldPublishOccupancyGrid(force_map_publish, has_published_map_, map_elapsed)) {
       constexpr int kPad = 20;
       const int x0 = std::max(0, min_gx_ - kPad);
       const int y0 = std::max(0, min_gy_ - kPad);
@@ -359,6 +365,8 @@ private:
         }
       }
       map_pub_->publish(grid);
+      last_map_pub_stamp_ = stamp;
+      has_published_map_ = true;
     }
 
     nav_msgs::msg::Path path;
@@ -493,16 +501,8 @@ private:
     {
       std::lock_guard<std::mutex> lock(data_mutex_);
       have_odom = interpolateOdomPose(odom_buffer_, scan_t, odom_pose, odom_vx, odom_omega, odom_ax);
-
-      // Never extrapolate IMU data from a sample older than the scan timestamp.
-      // If the newest IMU sample is stale, continue with odometry-only estimation.
-      if (!imu_buffer_.empty() && scan_t >= imu_buffer_.front().stamp_sec) {
-        const double imu_age = scan_t - imu_buffer_.back().stamp_sec;
-        if (imu_age >= 0.0 && imu_age <= imu_timeout_sec_) {
-          have_imu = interpolateOdomPose(
-              imu_buffer_, scan_t, imu_pose, imu_vx, imu_omega, imu_ax);
-        }
-      }
+      have_imu = interpolateOdomPose(
+          imu_buffer_, scan_t, imu_pose, imu_vx, imu_omega, imu_ax, imu_timeout_sec_);
     }
     if (!have_odom) return;
 
@@ -540,8 +540,7 @@ private:
       keyframes_.push_back(std::move(kf0));
       raycastKeyframeIntoGrid(keyframes_.back());
       updateMapToOdomTransform(keyframes_.back().opt_pose, odom_pose);
-      last_map_pub_stamp_ = stamp;
-      publishMapAndVisuals(stamp);
+      publishMapAndVisuals(stamp, true);
       return;
     }
 
@@ -552,8 +551,8 @@ private:
 
     const double cur_omega = have_imu ? imu_omega : odom_omega;
     if (dist < keyframe_dist_thresh_ && d_yaw_odom < keyframe_angle_thresh_) {
-      if ((stamp - last_map_pub_stamp_).seconds() >= 0.5) {
-        last_map_pub_stamp_ = stamp;
+      if (has_published_map_ &&
+          shouldPublishOccupancyGrid(false, true, (stamp - last_map_pub_stamp_).seconds())) {
         publishMapAndVisuals(stamp);
       }
       return;
@@ -713,15 +712,15 @@ private:
       keyframes_[k].opt_pose = updated;
     }
 
-    if (loop_closed || max_shift > 0.04) {
+    const bool rebuild_grid = shouldRebuildFullGrid(loop_closed, max_shift);
+    if (rebuild_grid) {
       rebuildFullOccupancyGrid();
     } else if (std::abs(cur_omega) <= max_raycast_omega_) {
       raycastKeyframeIntoGrid(keyframes_.back());
     }
 
     updateMapToOdomTransform(keyframes_.back().opt_pose, odom_pose);
-    last_map_pub_stamp_ = stamp;
-    publishMapAndVisuals(stamp);
+    publishMapAndVisuals(stamp, rebuild_grid);
   }
 
   std::string map_frame_;
@@ -768,6 +767,7 @@ private:
   std::mutex tf_mutex_;
   Pose2D map_to_odom_;
   bool has_map_to_odom_{false};
+  bool has_published_map_{false};
   rclcpp::Time last_map_pub_stamp_{0, 0, RCL_ROS_TIME};
 
   tf2_ros::Buffer tf_buffer_;

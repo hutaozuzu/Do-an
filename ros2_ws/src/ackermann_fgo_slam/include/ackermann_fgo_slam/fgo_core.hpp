@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -11,41 +12,14 @@
 #include <gtsam/geometry/Pose2.h>
 #include <gtsam/nonlinear/NonlinearFactor.h>
 
+#include "ackermann_fgo_bringup/pose2d.hpp"
+
 namespace ackermann_fgo {
 
-inline double normalizeAngle(double angle) {
-  while (angle > M_PI) angle -= 2.0 * M_PI;
-  while (angle < -M_PI) angle += 2.0 * M_PI;
-  return angle;
-}
-
-struct Pose2D {
-  double x{0.0};
-  double y{0.0};
-  double theta{0.0};
-};
-
-inline Pose2D composePose(const Pose2D& a, const Pose2D& b) {
-  const double c = std::cos(a.theta);
-  const double s = std::sin(a.theta);
-  return Pose2D{
-      a.x + c * b.x - s * b.y,
-      a.y + s * b.x + c * b.y,
-      normalizeAngle(a.theta + b.theta),
-  };
-}
-
-inline Pose2D betweenPose(const Pose2D& a, const Pose2D& b) {
-  const double dx = b.x - a.x;
-  const double dy = b.y - a.y;
-  const double c = std::cos(a.theta);
-  const double s = std::sin(a.theta);
-  return Pose2D{
-      c * dx + s * dy,
-      -s * dx + c * dy,
-      normalizeAngle(b.theta - a.theta),
-  };
-}
+using ackermann_common::Pose2D;
+using ackermann_common::betweenPose;
+using ackermann_common::composePose;
+using ackermann_common::normalizeAngle;
 
 struct TimedPose2D {
   double stamp_sec{0.0};
@@ -101,14 +75,17 @@ inline SlipAdaptiveResult computeSlipAdaptiveCovariance(
   return res;
 }
 
-inline bool interpolateOdomPose(const std::deque<TimedPose2D>& buf,
-                                double target_stamp_sec,
-                                Pose2D& out_pose,
-                                double& out_vx,
-                                double& out_omega_z,
-                                double& out_lin_acc_x) {
+inline bool interpolateOdomPose(
+    const std::deque<TimedPose2D>& buf,
+    double target_stamp_sec,
+    Pose2D& out_pose,
+    double& out_vx,
+    double& out_omega_z,
+    double& out_lin_acc_x,
+    double max_staleness_sec = std::numeric_limits<double>::infinity()) {
   if (buf.empty()) return false;
-  if (buf.size() == 1 || target_stamp_sec <= buf.front().stamp_sec) {
+  if (target_stamp_sec <= buf.front().stamp_sec) {
+    if (buf.front().stamp_sec - target_stamp_sec > max_staleness_sec) return false;
     out_pose = buf.front().pose;
     out_vx = buf.front().vx;
     out_omega_z = buf.front().omega_z;
@@ -116,6 +93,7 @@ inline bool interpolateOdomPose(const std::deque<TimedPose2D>& buf,
     return true;
   }
   if (target_stamp_sec >= buf.back().stamp_sec) {
+    if (target_stamp_sec - buf.back().stamp_sec > max_staleness_sec) return false;
     out_pose = buf.back().pose;
     out_vx = buf.back().vx;
     out_omega_z = buf.back().omega_z;
@@ -136,6 +114,10 @@ inline bool interpolateOdomPose(const std::deque<TimedPose2D>& buf,
 
   const TimedPose2D& b = *it;
   const TimedPose2D& a = *(it - 1);
+  if ((target_stamp_sec - a.stamp_sec > max_staleness_sec) ||
+      (b.stamp_sec - target_stamp_sec > max_staleness_sec)) {
+    return false;
+  }
   const double dt = b.stamp_sec - a.stamp_sec;
   const double alpha = (dt > 1e-6) ? std::clamp((target_stamp_sec - a.stamp_sec) / dt, 0.0, 1.0) : 0.0;
 
@@ -321,9 +303,24 @@ inline bool shouldAcceptLoopClosureCandidate(size_t new_id,
                                              int min_keyframe_gap = 35,
                                              double min_travel_dist = 6.0,
                                              double max_search_radius = 1.8) {
-  if (new_id < old_id + static_cast<size_t>(min_keyframe_gap)) return false;
+  const size_t effective_gap = static_cast<size_t>(std::max(1, min_keyframe_gap));
+  if (new_id < old_id || (new_id - old_id) < effective_gap) return false;
   if ((new_cum_dist - old_cum_dist) < min_travel_dist) return false;
   return euclid_dist <= max_search_radius;
+}
+
+inline bool shouldRebuildFullGrid(bool loop_closed,
+                                  double max_shift_m,
+                                  double shift_thresh_m = 0.12) {
+  return loop_closed || (max_shift_m > shift_thresh_m);
+}
+
+inline bool shouldPublishOccupancyGrid(bool force_publish,
+                                       bool has_published_map,
+                                       double elapsed_since_last_pub_sec,
+                                       double min_period_sec = 0.5) {
+  if (force_publish || !has_published_map) return true;
+  return elapsed_since_last_pub_sec < 0.0 || elapsed_since_last_pub_sec >= min_period_sec;
 }
 
 // ============================================================================

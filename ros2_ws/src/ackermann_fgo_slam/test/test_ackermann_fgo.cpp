@@ -14,7 +14,9 @@
 #include <gtsam/slam/PriorFactor.h>
 
 #include "ackermann_fgo_bringup/adis16488_parser.hpp"
+#include "ackermann_fgo_bringup/pose2d.hpp"
 #include "ackermann_fgo_bringup/scan_deskew.hpp"
+#include "ackermann_fgo_bringup/serial_protocol.hpp"
 #include "ackermann_fgo_slam/fgo_core.hpp"
 
 using gtsam::symbol_shorthand::S;
@@ -349,4 +351,166 @@ TEST(AckermannFgoTest, MaskRobotFootprintHitsStripsSelfHitsAndKeepsExternalWalls
   EXPECT_NEAR(ranges[1], 0.50f, 1e-5f);
   EXPECT_TRUE(std::isnan(ranges[2]));
   EXPECT_TRUE(std::isnan(ranges[3]));
+}
+
+TEST(AckermannFgoTest, InterpolateOdomPoseEnforcesMaxStalenessAndInterpolatesBracketedImu) {
+  std::deque<ackermann_fgo::TimedPose2D> imu_buf;
+  imu_buf.push_back(ackermann_fgo::TimedPose2D{10.00, Pose2D{0.0, 0.0, 0.0}, 0.0, 0.40, 0.10});
+  imu_buf.push_back(ackermann_fgo::TimedPose2D{10.10, Pose2D{0.0, 0.0, 0.2}, 0.0, 0.80, 0.30});
+
+  Pose2D pose;
+  double vx = 0.0, omega = 0.0, ax = 0.0;
+
+  // Normal case: scan timestamp bracketed by 100 Hz IMU buffer (scan_t < back) must interpolate
+  ASSERT_TRUE(ackermann_fgo::interpolateOdomPose(imu_buf, 10.05, pose, vx, omega, ax, 0.25));
+  EXPECT_NEAR(omega, 0.60, 1e-6);
+  EXPECT_NEAR(ax, 0.20, 1e-6);
+
+  // Slight arrival jitter within timeout (0 < scan_t - back <= 0.25) holds latest sample
+  ASSERT_TRUE(ackermann_fgo::interpolateOdomPose(imu_buf, 10.25, pose, vx, omega, ax, 0.25));
+  EXPECT_NEAR(omega, 0.80, 1e-6);
+
+  // Disconnected/frozen IMU beyond timeout (scan_t - back > 0.25) must be rejected
+  EXPECT_FALSE(ackermann_fgo::interpolateOdomPose(imu_buf, 10.36, pose, vx, omega, ax, 0.25));
+
+  // Scan much older than earliest buffered IMU sample must be rejected
+  EXPECT_FALSE(ackermann_fgo::interpolateOdomPose(imu_buf, 9.70, pose, vx, omega, ax, 0.25));
+
+  // Mid-stream IMU dropout gap larger than timeout around scan_t must be rejected
+  imu_buf.push_back(ackermann_fgo::TimedPose2D{11.10, Pose2D{0.0, 0.0, 0.4}, 0.0, 0.20, 0.00});
+  EXPECT_FALSE(ackermann_fgo::interpolateOdomPose(imu_buf, 10.60, pose, vx, omega, ax, 0.25));
+}
+
+TEST(AckermannFgoTest, MapRebuildAndOccupancyPublishGatingThrottleHeavySlamWork) {
+  // Normal iSAM2 relinearization shifts (<= 0.12 m) without loop closure must not trigger O(K) rebuild
+  EXPECT_FALSE(ackermann_fgo::shouldRebuildFullGrid(false, 0.05));
+  EXPECT_FALSE(ackermann_fgo::shouldRebuildFullGrid(false, 0.12));
+  EXPECT_TRUE(ackermann_fgo::shouldRebuildFullGrid(false, 0.121));
+  EXPECT_TRUE(ackermann_fgo::shouldRebuildFullGrid(true, 0.01));
+
+  // Initial map and forced rebuilds publish immediately; incremental keyframes throttle to <= 2 Hz (0.5 s)
+  EXPECT_TRUE(ackermann_fgo::shouldPublishOccupancyGrid(false, false, 0.0));
+  EXPECT_FALSE(ackermann_fgo::shouldPublishOccupancyGrid(false, true, 0.25));
+  EXPECT_TRUE(ackermann_fgo::shouldPublishOccupancyGrid(false, true, 0.50));
+  EXPECT_TRUE(ackermann_fgo::shouldPublishOccupancyGrid(true, true, 0.10));
+  // Sim-time reset (negative elapsed) must not deadlock map publishing
+  EXPECT_TRUE(ackermann_fgo::shouldPublishOccupancyGrid(false, true, -1.0));
+}
+
+TEST(AckermannFgoTest, SerialProtocolPacksValidatesCrc8AndRejectsCorruptFrames) {
+  static_assert(sizeof(ackermann_proto::CommandPacket) == 14, "CommandPacket ABI mismatch with STM32");
+  static_assert(sizeof(ackermann_proto::TelemetryPacket) == 58, "TelemetryPacket ABI mismatch with STM32");
+
+  const auto cmd = ackermann_proto::packCommandPacket(
+      77, 0.45f, -0.18f, ackermann_proto::CMD_FLAG_ENABLE);
+  EXPECT_EQ(cmd.header[0], ackermann_proto::SYNC_BYTE_1);
+  EXPECT_EQ(cmd.header[1], ackermann_proto::TYPE_COMMAND);
+  EXPECT_EQ(cmd.seq, 77u);
+  EXPECT_FLOAT_EQ(cmd.v_ref_mps, 0.45f);
+  EXPECT_FLOAT_EQ(cmd.omega_ref_rps, -0.18f);
+  EXPECT_EQ(cmd.crc8, ackermann_proto::computeCrc8(
+                          reinterpret_cast<const uint8_t*>(&cmd), sizeof(cmd) - 1));
+
+  ackermann_proto::TelemetryPacket tx{};
+  tx.header[0] = ackermann_proto::SYNC_BYTE_1;
+  tx.header[1] = ackermann_proto::TYPE_TELEMETRY;
+  tx.seq = 1234;
+  tx.stamp_ms = 98765;
+  tx.enc_steer = -1500;
+  tx.enc_left = 4436;
+  tx.enc_right = 4440;
+  tx.v_left_mps = 0.52f;
+  tx.v_right_mps = 0.54f;
+  tx.steer_rad = 0.12f;
+  tx.q_imu[3] = 1.0f;
+  tx.gyro_z_rps = 0.09f;
+  tx.lin_acc_x_mps2 = 0.15f;
+  tx.flags = ackermann_proto::TEL_FLAG_IMU_VALID;
+  tx.crc8 = ackermann_proto::computeCrc8(
+      reinterpret_cast<const uint8_t*>(&tx), sizeof(tx) - 1);
+
+  uint8_t raw[sizeof(tx)];
+  std::memcpy(raw, &tx, sizeof(tx));
+
+  ackermann_proto::TelemetryPacket rx{};
+  ASSERT_TRUE(ackermann_proto::decodeTelemetryPacket(raw, sizeof(raw), rx));
+  EXPECT_EQ(rx.seq, 1234u);
+  EXPECT_EQ(rx.stamp_ms, 98765u);
+  EXPECT_FLOAT_EQ(rx.v_left_mps, 0.52f);
+  EXPECT_FLOAT_EQ(rx.gyro_z_rps, 0.09f);
+  EXPECT_EQ(rx.flags, ackermann_proto::TEL_FLAG_IMU_VALID);
+
+  // Single-bit payload corruption must fail CRC-8 verification
+  raw[20] ^= 0x04;
+  EXPECT_FALSE(ackermann_proto::decodeTelemetryPacket(raw, sizeof(raw), rx));
+  raw[20] ^= 0x04;
+
+  // Wrong sync/type header must fail verification even if recomputed
+  raw[1] = ackermann_proto::TYPE_COMMAND;
+  EXPECT_FALSE(ackermann_proto::decodeTelemetryPacket(raw, sizeof(raw), rx));
+}
+
+TEST(AckermannFgoTest, Stm32DynamicYawBlendingAndAckermannMidpointIntegration) {
+  ackermann_proto::TelemetryPacket pkt{};
+  pkt.v_left_mps = 0.50f;
+  pkt.v_right_mps = 0.50f;
+  // tan(steer) = 0.26 with L = 0.65 m -> omega_steer = (0.50 / 0.65) * 0.26 = 0.20 rad/s
+  pkt.steer_rad = std::atan(0.26f);
+  pkt.gyro_z_rps = 0.99f;  // Must be ignored when TEL_FLAG_IMU_VALID is not set
+  pkt.flags = 0;
+
+  double x = 0.0, y = 0.0, yaw = 0.0;
+  const auto no_imu = ackermann_proto::fuseTelemetryAndIntegrateOdom(
+      pkt, 0.65, 0.35, 0.10, x, y, yaw);
+  EXPECT_NEAR(no_imu.vx, 0.50, 1e-6);
+  EXPECT_NEAR(no_imu.w_odom, 1.0, 1e-6);
+  EXPECT_NEAR(no_imu.omega_fused, 0.20, 1e-5);
+  // Midpoint integration: mid_yaw = 0.01, dx = 0.05*cos(0.01), dy = 0.05*sin(0.01), dyaw = 0.02
+  EXPECT_NEAR(x, 0.05 * std::cos(0.01), 1e-6);
+  EXPECT_NEAR(y, 0.05 * std::sin(0.01), 1e-6);
+  EXPECT_NEAR(yaw, 0.02, 1e-5);
+
+  // With TEL_FLAG_IMU_VALID and severe front-wheel understeer (omega_steer=0.40, gyro_z=0.0):
+  // w_odom = 0.35 * exp(-0.40^2 / (2 * 0.35^2)) ≈ 0.182158 -> shifts authority to IMU
+  pkt.steer_rad = std::atan(0.52f);  // (0.50 / 0.65) * 0.52 = 0.40 rad/s
+  pkt.gyro_z_rps = 0.0f;
+  pkt.flags = ackermann_proto::TEL_FLAG_IMU_VALID;
+  double x2 = 0.0, y2 = 0.0, yaw2 = 0.0;
+  const auto slip_imu = ackermann_proto::fuseTelemetryAndIntegrateOdom(
+      pkt, 0.65, 0.35, 0.30, x2, y2, yaw2);  // dt=0.30 >= 0.25 must also skip stale integration
+  const double expected_w = 0.35 * std::exp(-(0.40 * 0.40) / (2.0 * 0.35 * 0.35));
+  EXPECT_NEAR(slip_imu.w_odom, expected_w, 1e-5);
+  EXPECT_NEAR(slip_imu.omega_fused, expected_w * 0.40, 1e-5);
+  EXPECT_DOUBLE_EQ(x2, 0.0);
+  EXPECT_DOUBLE_EQ(yaw2, 0.0);
+
+  // ZUPT flag forces vx = 0 and omega_fused = 0 regardless of wheel/gyro jitter
+  pkt.gyro_z_rps = 0.05f;
+  pkt.flags = ackermann_proto::TEL_FLAG_ZUPT | ackermann_proto::TEL_FLAG_IMU_VALID;
+  const auto zupt_res = ackermann_proto::fuseTelemetryAndIntegrateOdom(
+      pkt, 0.65, 0.35, 0.05, x2, y2, yaw2);
+  EXPECT_DOUBLE_EQ(zupt_res.vx, 0.0);
+  EXPECT_DOUBLE_EQ(zupt_res.omega_fused, 0.0);
+}
+
+TEST(AckermannFgoTest, SharedPose2dUtilitiesComposeInvertAndWrapAnglesAcrossPi) {
+  EXPECT_NEAR(ackermann_common::normalizeAngle(3.5 * M_PI), -0.5 * M_PI, 1e-9);
+  EXPECT_NEAR(ackermann_common::normalizeAngle(-3.5 * M_PI), 0.5 * M_PI, 1e-9);
+
+  const ackermann_common::Pose2D a{1.5, -2.0, 2.8};
+  const ackermann_common::Pose2D delta{0.6, -0.25, 0.9};  // Wraps past +pi -> -2.583 rad
+  const ackermann_common::Pose2D b = ackermann_common::composePose(a, delta);
+  const ackermann_common::Pose2D recovered = ackermann_common::betweenPose(a, b);
+
+  EXPECT_NEAR(recovered.x, delta.x, 1e-9);
+  EXPECT_NEAR(recovered.y, delta.y, 1e-9);
+  EXPECT_NEAR(recovered.theta, delta.theta, 1e-9);
+}
+
+TEST(AckermannFgoTest, LoopClosureCandidateClampsNonPositiveMinKeyframeGap) {
+  // Zero or negative min_keyframe_gap must be clamped to >= 1 so new_id never self-matches
+  // or wraps size_t via static_cast<size_t>(negative)
+  EXPECT_FALSE(shouldAcceptLoopClosureCandidate(10, 10, 10.0, 0.0, 0.2, 0, 0.0, 1.8));
+  EXPECT_FALSE(shouldAcceptLoopClosureCandidate(10, 10, 10.0, 2.0, 0.2, -5, 6.0, 1.8));
+  EXPECT_TRUE(shouldAcceptLoopClosureCandidate(10, 9, 10.0, 2.0, 0.2, 0, 6.0, 1.8));
 }
