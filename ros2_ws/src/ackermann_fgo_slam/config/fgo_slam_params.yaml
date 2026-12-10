@@ -1,0 +1,25 @@
+fgo_slam_node:
+  ros__parameters:
+    use_sim_time: false
+    map_frame: "map"
+    odom_frame: "odom"
+    base_frame: "base_footprint"
+    scan_topic: "/scan_deskewed"
+    odom_topic: "/odom"
+    imu_topic: "/imu/data"
+    imu_timeout_sec: 0.25  # Reject stale IMU samples relative to each LiDAR scan
+
+    keyframe_dist_thresh: 0.20
+    keyframe_angle_thresh: 0.22
+    loop_search_radius: 1.8
+    loop_min_keyframe_gap: 35
+    loop_min_travel_dist: 6.0
+    loop_min_hit_ratio: 0.72
+    max_raycast_omega: 0.85
+
+    enable_slip_factor: true
+    enable_nhc_factor: true
+
+    map_resolution: 0.05
+    map_width: 1600
+    map_height: 1600

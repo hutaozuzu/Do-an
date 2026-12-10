@@ -1,18 +1,44 @@
-# Đồ Án Xe Tự Hành Ackermann (Kế thừa khung xe K2022 $\rightarrow$ FGO SLAM 10 km/h)
+# Đồ Án Xe Tự Hành Ackermann (STM32F407 `STR_PCB` + Onboard Laptop FGO SLAM)
 
-Kho lưu trữ tài liệu, thiết kế phần cứng tham chiếu từ khóa trước (`K2022`) và kiến trúc hệ thống xe tự hành Ackermann điều khiển không dây dùng **Factor Graph Optimization (`GTSAM iSAM2`)**.
+Firmware cấp thấp **STM32F407** (khớp bo mạch `STR_PCB` `f4_v2`) và hệ thống phần mềm **ROS 2 Jazzy** cho xe tự hành Ackermann sử dụng **Factor Graph Optimization (`GTSAM iSAM2`)** chạy trực tiếp trên Laptop với LiDAR **LDROBOT LD06 / LD19 / STL-27L**.
 
 ## Tài Liệu Kiến Trúc
 
-- **[K2022_SYSTEM_ARCHITECTURE.md](./K2022_SYSTEM_ARCHITECTURE.md)**: Sơ đồ hóa toàn bộ hệ thống đồ án khóa trước trong thư mục [K2022](./K2022) (Altium schematic/PCB, pinout STM32F4, firmware PID 100Hz, ROS 2 Humble, `A-GMPC`) và phân tích phần cứng kế thừa còn giữ trên xe (Khung Ackermann $L=0.65\text{ m}$, 3 động cơ DC, 3 encoder, 3 mạch cầu H `HI216`, khối nguồn).
-- **[FGO_OPTIMIZED_ARCHITECTURE.md](./FGO_OPTIMIZED_ARCHITECTURE.md)**: Kiến trúc tối ưu hóa 3 lớp không dây cho đề tài mới ở tốc độ $10\text{ km/h}$ ($2.78\text{ m/s}$):
-  - **Lớp 1 (STM32F4):** Đọc 3 Encoder + IMU (`BNO085`), PID 100Hz, ZUPT, nối dây `USB-UART 921600` lên Pi.
-  - **Lớp 2 (Raspberry Pi 4 4GB trên xe):** Đồng bộ `CLOCK_MONOTONIC`, chạy `laser_filters`, `Dynamic Yaw Blending`, `Motion Deskewing` tại biên, Watchdog $200\text{ ms}$, nén ảnh JPEG qua Wi-Fi 5GHz (`CycloneDDS`).
-  - **Lớp 3 (Laptop RTX 3050 ở trạm):** `YOLOv8 TensorRT`, `Multi-Res CSM`, `GTSAM iSAM2` (kèm `Slip-State Factor`), Occupancy Grid $1600 \times 1600$ ($80 \times 80\text{ m}$), `Wavefront Frontier`, và bộ điều khiển Ackermann bù trượt.
+- **[LAPTOP_ONBOARD_ARCHITECTURE.md](./LAPTOP_ONBOARD_ARCHITECTURE.md)**: Kiến trúc 2 tầng trên xe (**STM32F407** ↔ USB-UART ↔ **Laptop** + **LD06/LD19**).
+- **[FGO_OPTIMIZED_ARCHITECTURE.md](./FGO_OPTIMIZED_ARCHITECTURE.md)**: Thiết kế kiến trúc Factor Graph Optimization (`GTSAM iSAM2`).
 
-## Cấu Trúc Thư Mục
+## Build & Chạy Nhanh
 
-- `K2022/` — Báo cáo `DATN.pdf`, schematic/PCB Altium (`MainBoard_03_2023.pdf`, `Sheet1.SchDoc`, BOM, DRC) của khóa trước.
-- `Bản sao của Slam__.docx` — Tài liệu tham khảo SLAM/FGO.
-- `K2022_SYSTEM_ARCHITECTURE.md` — Sơ đồ hóa hệ thống K2022 & đánh giá phần cứng kế thừa.
-- `FGO_OPTIMIZED_ARCHITECTURE.md` — Kiến trúc tối ưu FGO SLAM không dây.
+### 1. Build Firmware STM32F407 (PlatformIO)
+```bash
+cd firmware/stm32f407_ackermann
+pio run -e encoder_test           # Test 3 encoder TIM2/TIM3/TIM4 (motor khóa LOW)
+pio run -e steer_calib_test       # Test lái an toàn TIM1_CH1 (<=18% PWM, biên mềm +/-23 deg)
+pio run -e disco_f407vg_uart2     # Firmware chạy chính qua J_USART2 (PA2/PA3)
+pio run -e disco_f407vg_usb_cdc   # Firmware chạy chính qua Micro-USB CN5
+```
+
+### 2. Build ROS 2 Workspace (Jazzy)
+```bash
+source /opt/ros/jazzy/setup.bash
+cd ros2_ws
+colcon build --symlink-install
+```
+
+### 3. Các chế độ chạy
+```bash
+source /opt/ros/jazzy/setup.bash
+source ros2_ws/install/setup.bash
+
+# Chế độ A: Test SLAM ngay chỉ với Laptop + LiDAR LD06/LD19 (không cần nối STM32)
+ros2 launch ackermann_fgo_nav slam_laptop_only.launch.py
+
+# Chế độ A2: Test cả FGO SLAM + Nav2 Ackermann (SmacHybrid/MPPI) + Frontier không cần STM32
+ros2 launch ackermann_fgo_nav robot_autonomous_nav.launch.py odom_mode:=laser enable_exploration:=false
+
+# Chế độ B: Chạy SLAM trên xe thật (Laptop + LD06/LD19 + STM32F407)
+ros2 launch ackermann_fgo_nav robot_slam.launch.py stm32_port:=/dev/ttyACM0
+
+# Chế độ C: Chạy tự hành hoàn chỉnh (FGO SLAM + Nav2 Smac Hybrid-A*/MPPI Ackermann + Frontier)
+ros2 launch ackermann_fgo_nav robot_autonomous_nav.launch.py stm32_port:=/dev/ttyACM0
+```
